@@ -31,7 +31,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             button.imagePosition = .imageLeading
         }
 
-        let hosting = NSHostingController(rootView: PanelView(monitor: monitor, displays: displays, uninstaller: Uninstaller(), settings: settings, ui: PanelUIState()))
+        let hosting = NSHostingController(rootView: PanelView(monitor: monitor, displays: displays, uninstaller: Uninstaller(), updater: Updater(), settings: settings, ui: PanelUIState()))
         hosting.sizingOptions = .preferredContentSize
         popover.contentViewController = hosting
         popover.behavior = .transient

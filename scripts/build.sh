@@ -14,6 +14,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/Pulse" "$APP/Contents/MacOS/Pulse"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 strip -x "$APP/Contents/MacOS/Pulse" 2>/dev/null || true
+# 记录源码目录，供 App 内「一键更新」使用
+/usr/libexec/PlistBuddy -c "Add :PulseSourceDir string $(pwd)" "$APP/Contents/Info.plist"
 codesign --force --sign - "$APP"
 
 echo "✅ 已生成 $APP"

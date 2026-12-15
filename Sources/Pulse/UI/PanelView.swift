@@ -15,6 +15,7 @@ struct PanelView: View {
     let monitor: Monitor
     let displays: DisplayManager
     let uninstaller: Uninstaller
+    let updater: Updater
     @Bindable var settings: Settings
     @Bindable var ui: PanelUIState
 
@@ -48,7 +49,7 @@ struct PanelView: View {
                 case .apps: AppsTab(snapshot: monitor.snapshot, ui: ui, uninstaller: uninstaller)
                 case .uninstall: UninstallTab(model: uninstaller)
                 case .display: DisplayTab(displays: displays, settings: settings)
-                case .settings: SettingsTab(settings: settings)
+                case .settings: SettingsTab(settings: settings, updater: updater)
                 }
             }
         }
@@ -57,6 +58,7 @@ struct PanelView: View {
         .onChange(of: ui.tab, initial: true) { _, tab in
             monitor.processesVisible = (tab == .apps)
             if tab == .uninstall { uninstaller.loadAppsIfNeeded() }
+            if tab == .settings { updater.checkIfStale() }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -221,6 +223,7 @@ private struct DisplayTab: View {
 
 private struct SettingsTab: View {
     @Bindable var settings: Settings
+    let updater: Updater
 
     var body: some View {
         VStack(spacing: 10) {
@@ -254,6 +257,8 @@ private struct SettingsTab: View {
                     .controlSize(.small)
             }
 
+            UpdateCard(updater: updater)
+
             HStack {
                 Text("Pulse \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")")
                     .font(.caption).foregroundStyle(.secondary)
@@ -263,6 +268,59 @@ private struct SettingsTab: View {
                     .keyboardShortcut("q")
             }
             .padding(.horizontal, 4)
+        }
+    }
+}
+
+// MARK: - 更新
+
+private struct UpdateCard: View {
+    let updater: Updater
+
+    var body: some View {
+        GlassCard(title: "更新", symbol: "arrow.triangle.2.circlepath") {
+            HStack(alignment: .center, spacing: 8) {
+                statusView
+                Spacer(minLength: 6)
+                if case .available = updater.state {
+                    Button("更新并重启") { updater.update() }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.small)
+                } else {
+                    Button("检查更新") { updater.check() }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        .disabled(updater.isBusy)
+                }
+            }
+            if case .available(_, let summary) = updater.state, !summary.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(summary.indices, id: \.self) { i in
+                        Text("• " + summary[i]).lineLimit(1)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusView: some View {
+        switch updater.state {
+        case .idle:
+            Text("从 GitHub 拉取源码并在本机重新构建").font(.caption).foregroundStyle(.secondary)
+        case .checking:
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("检查中…").font(.caption) }
+        case .upToDate:
+            Label("已是最新", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+        case .available(let count, _):
+            Label("有 \(count) 个更新", systemImage: "arrow.down.circle.fill").font(.caption).foregroundStyle(.blue)
+        case .updating(let step):
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text(step).font(.caption).lineLimit(1) }
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange).lineLimit(3)
         }
     }
 }

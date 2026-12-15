@@ -61,6 +61,8 @@ cd Mac
 ./scripts/build.sh --install   # 构建并安装到 /Applications
 ```
 
+**一键更新**：面板「设置 › 更新」会检查 GitHub 上的新提交，点「更新并重启」即在本机源码目录（构建时记录，默认 `~/Pulse`）执行 `scripts/update.sh`：`git pull` → 重新构建 → 覆盖当前运行的 Pulse.app → 自动重启。PR 合并后会自动从功能分支切到 `main`。源码目录有未提交修改时会停止更新。
+
 开发时也可以直接用 Xcode 打开 `Package.swift`，或者 `swift run`（不打包成 .app 时「登录时启动」不可用）。
 
 ## 目录结构
