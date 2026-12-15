@@ -22,6 +22,19 @@
 
 全部直接调用系统 API，不调用 `top`、`powermetrics` 等外部命令。
 
+**高占用 App**（面板「应用」页）
+
+- 按 App 聚合 CPU 和内存（Helper、Renderer 等子进程合并到主 App），可按 CPU 或内存排序
+- 数据来自 `proc_listallpids` + `proc_pid_rusage`，内存口径同活动监视器（phys_footprint）
+- 只在「应用」页打开时采样；root 进程读不到，不在列表中
+
+**干净卸载**（面板「卸载」页）
+
+- 列出 /Applications 和 ~/Applications 里的第三方 App（不允许卸载 com.apple.* 系统 App）
+- 按 Bundle ID（以及部分目录按 App 名精确匹配）查找残留：~/Library 下的 Application Support、Caches、Containers、Group Containers、Preferences、Saved Application State、LaunchAgents、Logs、HTTPStorages、WebKit、Cookies、Application Scripts、崩溃报告，以及 /Library 下的 Application Support、LaunchAgents/Daemons、PrivilegedHelperTools 等
+- 先列出预览（含大小，可逐项取消勾选），确认后统一**移到废纸篓**（可恢复）；App 在运行时会先退出
+- 权限：系统级文件或 App Store 安装的 App 会弹出管理员密码框；若提示无权限，在「系统设置 › 隐私与安全性」给 Pulse「完全磁盘访问权限」和「App 管理」
+
 **显示器**
 
 - 一键关闭 / 恢复内建屏（SkyLight 私有 API `CGSConfigureDisplayEnabled`，真正从显示配置中移除，不是调暗）
