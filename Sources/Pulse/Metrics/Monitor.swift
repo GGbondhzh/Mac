@@ -13,6 +13,11 @@ final class Monitor {
         didSet { if panelVisible != oldValue { reschedule() } }
     }
 
+    /// 面板「应用」页可见时才采集进程信息
+    @ObservationIgnored var processesVisible = false {
+        didSet { if processesVisible != oldValue, panelVisible { reschedule() } }
+    }
+
     @ObservationIgnored private let settings: Settings
     @ObservationIgnored private let sampler = Sampler()
     @ObservationIgnored private let queue = DispatchQueue(label: "pulse.sampler", qos: .utility)
@@ -33,7 +38,7 @@ final class Monitor {
     }
 
     private var needs: MetricNeeds {
-        if panelVisible { return .all }
+        if panelVisible { return processesVisible ? MetricNeeds.all.union(.processes) : .all }
         var n: MetricNeeds = []
         if settings.showCPU { n.insert(.cpu) }
         if settings.showMemory { n.insert(.memory) }

@@ -8,21 +8,25 @@ import SwiftUI
 @Observable
 final class PanelUIState {
     var tab: PanelView.Tab = .monitor
+    var sortAppsByMemory = false
 }
 
 struct PanelView: View {
     let monitor: Monitor
     let displays: DisplayManager
+    let uninstaller: Uninstaller
     @Bindable var settings: Settings
     @Bindable var ui: PanelUIState
 
     enum Tab: String, CaseIterable, Identifiable {
-        case monitor = "监控", display = "显示器", settings = "设置"
+        case monitor = "监控", apps = "应用", display = "显示器", uninstall = "卸载", settings = "设置"
         var id: String { rawValue }
         var symbol: String {
             switch self {
             case .monitor: "waveform.path.ecg"
+            case .apps: "list.bullet.rectangle"
             case .display: "display.2"
+            case .uninstall: "trash"
             case .settings: "gearshape"
             }
         }
@@ -32,7 +36,7 @@ struct PanelView: View {
         VStack(spacing: 12) {
             Picker("", selection: $ui.tab) {
                 ForEach(Tab.allCases) { t in
-                    Label(t.rawValue, systemImage: t.symbol).tag(t)
+                    Text(t.rawValue).tag(t)
                 }
             }
             .pickerStyle(.segmented)
@@ -41,13 +45,19 @@ struct PanelView: View {
             GlassEffectContainer(spacing: 10) {
                 switch ui.tab {
                 case .monitor: MonitorTab(snapshot: monitor.snapshot)
+                case .apps: AppsTab(snapshot: monitor.snapshot, ui: ui, uninstaller: uninstaller)
+                case .uninstall: UninstallTab(model: uninstaller)
                 case .display: DisplayTab(displays: displays, settings: settings)
                 case .settings: SettingsTab(settings: settings)
                 }
             }
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 360)
+        .onChange(of: ui.tab, initial: true) { _, tab in
+            monitor.processesVisible = (tab == .apps)
+            if tab == .uninstall { uninstaller.loadAppsIfNeeded() }
+        }
         .fixedSize(horizontal: false, vertical: true)
     }
 }

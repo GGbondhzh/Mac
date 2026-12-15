@@ -31,7 +31,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             button.imagePosition = .imageLeading
         }
 
-        let hosting = NSHostingController(rootView: PanelView(monitor: monitor, displays: displays, settings: settings, ui: PanelUIState()))
+        let hosting = NSHostingController(rootView: PanelView(monitor: monitor, displays: displays, uninstaller: Uninstaller(), settings: settings, ui: PanelUIState()))
         hosting.sizingOptions = .preferredContentSize
         popover.contentViewController = hosting
         popover.behavior = .transient
@@ -55,6 +55,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             popover.performClose(sender)
         } else {
             monitor.panelVisible = true
+            NSApp.activate()   // 让面板里的搜索框能接收键盘输入
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }

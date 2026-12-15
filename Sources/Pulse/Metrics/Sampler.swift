@@ -9,6 +9,7 @@ struct MetricNeeds: OptionSet, Sendable {
     static let gpu = MetricNeeds(rawValue: 1 << 4)
     static let sensors = MetricNeeds(rawValue: 1 << 5)
     static let power = MetricNeeds(rawValue: 1 << 6)
+    static let processes = MetricNeeds(rawValue: 1 << 7)
     static let all: MetricNeeds = [.cpu, .memory, .network, .disk, .gpu, .sensors, .power]
 }
 
@@ -33,6 +34,9 @@ struct Snapshot: Sendable {
     var gpuTemp: Double?
 
     var power: PowerReader.Result?
+
+    var topCPU: [ProcessReader.AppUsage] = []
+    var topMemory: [ProcessReader.AppUsage] = []
 }
 
 
@@ -45,6 +49,7 @@ final class Sampler: @unchecked Sendable {
     private lazy var gpuReader = GPUReader()
     private lazy var sensorReader = SensorReader()
     private lazy var powerReader = PowerReader()
+    private lazy var processReader = ProcessReader()
 
     private var snapshot = Snapshot()
     private var cpuHistory = History()
@@ -86,6 +91,11 @@ final class Sampler: @unchecked Sendable {
         }
         if needs.contains(.power), let r = powerReader.read() {
             snapshot.power = r
+        }
+        if needs.contains(.processes) {
+            let r = processReader.read()
+            snapshot.topCPU = r.topCPU
+            snapshot.topMemory = r.topMemory
         }
         return snapshot
     }
