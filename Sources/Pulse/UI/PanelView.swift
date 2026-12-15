@@ -1,10 +1,20 @@
 import AppKit
+import Observation
 import SwiftUI
+
+/// 面板 UI 状态。不用 @State：只装了 Command Line Tools（无 Xcode）时，
+/// 新版 SDK 的 SwiftUI 宏插件不可用，@State 会编译失败；@Observable 宏插件则随 CLT 提供。
+@MainActor
+@Observable
+final class PanelUIState {
+    var tab: PanelView.Tab = .monitor
+}
 
 struct PanelView: View {
     let monitor: Monitor
     let displays: DisplayManager
     @Bindable var settings: Settings
+    @Bindable var ui: PanelUIState
 
     enum Tab: String, CaseIterable, Identifiable {
         case monitor = "监控", display = "显示器", settings = "设置"
@@ -18,11 +28,9 @@ struct PanelView: View {
         }
     }
 
-    @State private var tab: Tab = .monitor
-
     var body: some View {
         VStack(spacing: 12) {
-            Picker("", selection: $tab) {
+            Picker("", selection: $ui.tab) {
                 ForEach(Tab.allCases) { t in
                     Label(t.rawValue, systemImage: t.symbol).tag(t)
                 }
@@ -31,7 +39,7 @@ struct PanelView: View {
             .labelsHidden()
 
             GlassEffectContainer(spacing: 10) {
-                switch tab {
+                switch ui.tab {
                 case .monitor: MonitorTab(snapshot: monitor.snapshot)
                 case .display: DisplayTab(displays: displays, settings: settings)
                 case .settings: SettingsTab(settings: settings)
@@ -131,6 +139,7 @@ private struct MonitorTab: View {
 private struct DisplayTab: View {
     let displays: DisplayManager
     @Bindable var settings: Settings
+    @Bindable var ui: PanelUIState
 
     var body: some View {
         VStack(spacing: 10) {
@@ -203,6 +212,7 @@ private struct DisplayTab: View {
 
 private struct SettingsTab: View {
     @Bindable var settings: Settings
+    @Bindable var ui: PanelUIState
 
     var body: some View {
         VStack(spacing: 10) {
