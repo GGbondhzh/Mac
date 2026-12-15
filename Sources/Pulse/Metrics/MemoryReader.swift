@@ -28,9 +28,9 @@ final class MemoryReader {
         }
         guard kr == KERN_SUCCESS else { return nil }
 
-        let internal = UInt64(stats.internal_page_count)
+        let internalPages = UInt64(stats.internal_page_count)
         let purgeable = UInt64(stats.purgeable_count)
-        let app = (internal > purgeable ? internal - purgeable : 0) * pageSize
+        let app = (internalPages > purgeable ? internalPages - purgeable : 0) * pageSize
         let wired = UInt64(stats.wire_count) * pageSize
         let compressed = UInt64(stats.compressor_page_count) * pageSize
 
