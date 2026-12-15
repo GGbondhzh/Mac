@@ -139,7 +139,6 @@ private struct MonitorTab: View {
 private struct DisplayTab: View {
     let displays: DisplayManager
     @Bindable var settings: Settings
-    @Bindable var ui: PanelUIState
 
     var body: some View {
         VStack(spacing: 10) {
@@ -212,7 +211,6 @@ private struct DisplayTab: View {
 
 private struct SettingsTab: View {
     @Bindable var settings: Settings
-    @Bindable var ui: PanelUIState
 
     var body: some View {
         VStack(spacing: 10) {
