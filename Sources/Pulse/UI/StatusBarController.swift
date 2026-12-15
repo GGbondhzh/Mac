@@ -14,7 +14,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     private let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
     private lazy var icon: NSImage? = {
-        let image = NSImage(systemSymbolName: "gauge.with.dots.needle.67percent", accessibilityDescription: "Pulse")
+        let image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "Pulse")
         image?.isTemplate = true
         return image
     }()
