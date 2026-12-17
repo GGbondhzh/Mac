@@ -14,7 +14,7 @@ private func displayReconfigurationCallback(_ display: CGDirectDisplayID,
                                             _ flags: CGDisplayChangeSummaryFlags,
                                             _ userInfo: UnsafeMutableRawPointer?) {
     if flags.contains(.beginConfigurationFlag) { return }
-    DisplayLog.write("reconfig display=\(display) flags=0x\(String(flags.rawValue, radix: 16)) builtin=\(CGDisplayIsBuiltin(display) != 0)")
+    DisplayLog.write("reconfig display=\(display) flags=0x\(String(flags.rawValue, radix: 16)) \(DisplayManager.describe(display))")
     let removed = flags.contains(.removeFlag) || flags.contains(.disabledFlag)
     DispatchQueue.main.async {
         if removed {
@@ -163,7 +163,7 @@ final class DisplayManager {
 
         displays = result
         builtinActive = builtinID.map { activeSet.contains($0) } ?? false
-        externalCount = activeSet.filter { $0 != builtinID && CGDisplayIsBuiltin($0) == 0 }.count
+        externalCount = activeSet.filter { Self.isPhysicalExternal($0, builtinID: builtinID) }.count
         if builtinActive {
             disabledByUs = false
         } else if externalCount > 0, !disabledByUs, builtinID != nil, !Self.isLidClosed() {
@@ -194,29 +194,39 @@ final class DisplayManager {
     /// 直接查询 CoreGraphics（不用缓存的状态）：没有任何外接屏处于活动状态，
     /// 而内建屏是被我们关掉的（或此刻一块活动屏幕都没有），就重新打开内建屏。
     /// 返回 true 表示进行了恢复尝试。
-    /// force：即使 CoreGraphics 报告内建屏已是活动状态也再打开一次
-    /// （实测拔线后系统会把内建屏标成活动的主屏，但屏幕实际仍是黑的）。
     @discardableResult
-    private func restoreBuiltinIfNeeded(force: Bool = false) -> Bool {
+    private func restoreBuiltinIfNeeded() -> Bool {
         guard let builtinID else { return false }
         var active = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
         CGGetActiveDisplayList(16, &active, &count)
         let activeIDs = active.prefix(Int(count))
-        let hasExternal = activeIDs.contains { $0 != builtinID && CGDisplayIsBuiltin($0) == 0 }
+        let hasExternal = activeIDs.contains { Self.isPhysicalExternal($0, builtinID: builtinID) }
         if hasExternal { return false }
         let lidClosed = Self.isLidClosed()
-        if activeIDs.contains(builtinID) {
-            guard force, !lidClosed else { return false }
-            DisplayLog.write("force restore: builtin reported active, active=\(Array(activeIDs))")
-            setBuiltin(enabled: true)
-            return true
-        }
-        // 开盖时没有外接屏，内建屏无论是谁关的都应该亮着
-        guard disabledByUs || count == 0 || !lidClosed else { return false }
-        DisplayLog.write("restore: active=\(Array(activeIDs)) builtin=\(builtinID) disabledByUs=\(disabledByUs) lidClosed=\(lidClosed)")
+        if activeIDs.contains(builtinID) { return false }
+        // 开盖且没有真实外接屏：内建屏无论是谁关的都应该亮着。
+        // 合盖时等开盖再恢复（看门狗会继续检查）
+        guard !lidClosed || count == 0 else { return false }
+        DisplayLog.write("restore: active=\(activeIDs.map { "\($0) \(Self.describe($0))" }) builtin=\(builtinID) disabledByUs=\(disabledByUs) lidClosed=\(lidClosed)")
         setBuiltin(enabled: true)
         return true
+    }
+
+    /// 真实的外接显示器。内建屏关闭时拔掉最后一块外接屏，macOS 会自动生成一块
+    /// 虚拟（headless）屏幕并设为主屏，屏幕实际是黑的；它没有 EDID：
+    /// 厂商号为 0 或 'unkn'，物理尺寸为 0。这种屏幕不算外接屏。
+    nonisolated static func isPhysicalExternal(_ id: CGDirectDisplayID, builtinID: CGDirectDisplayID?) -> Bool {
+        if id == builtinID || CGDisplayIsBuiltin(id) != 0 { return false }
+        let vendor = CGDisplayVendorNumber(id)
+        if vendor == 0 || vendor == 0x756E_6B6E || vendor == 0xFFFF_FFFF { return false }
+        let size = CGDisplayScreenSize(id)
+        return size.width > 0 && size.height > 0
+    }
+
+    nonisolated static func describe(_ id: CGDirectDisplayID) -> String {
+        let size = CGDisplayScreenSize(id)
+        return "builtin=\(CGDisplayIsBuiltin(id) != 0) vendor=0x\(String(CGDisplayVendorNumber(id), radix: 16)) model=0x\(String(CGDisplayModelNumber(id), radix: 16)) size=\(Int(size.width))x\(Int(size.height))mm"
     }
 
     /// 合盖状态（IOPMrootDomain 的 AppleClamshellState）
@@ -236,8 +246,7 @@ final class DisplayManager {
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    // 1 秒时系统状态基本稳定，强制再打开一次内建屏
-                    if self.restoreBuiltinIfNeeded(force: delay == 1) { self.refresh() }
+                    if self.restoreBuiltinIfNeeded() { self.refresh() }
                 }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
