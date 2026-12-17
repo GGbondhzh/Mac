@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import IOKit
 import Observation
 
 extension Notification.Name {
@@ -163,7 +164,14 @@ final class DisplayManager {
         displays = result
         builtinActive = builtinID.map { activeSet.contains($0) } ?? false
         externalCount = activeSet.filter { $0 != builtinID && CGDisplayIsBuiltin($0) == 0 }.count
-        if builtinActive { disabledByUs = false }
+        if builtinActive {
+            disabledByUs = false
+        } else if externalCount > 0, !disabledByUs, builtinID != nil, !Self.isLidClosed() {
+            // 开盖时内建屏被系统关掉了（通常是系统记住了之前 Pulse 关屏的配置）：
+            // 也当作我们关的，这样拔线后一定会恢复
+            DisplayLog.write("builtin off with lid open and external connected; adopting as disabledByUs")
+            disabledByUs = true
+        }
         updateWatchdog()
     }
 
@@ -186,20 +194,39 @@ final class DisplayManager {
     /// 直接查询 CoreGraphics（不用缓存的状态）：没有任何外接屏处于活动状态，
     /// 而内建屏是被我们关掉的（或此刻一块活动屏幕都没有），就重新打开内建屏。
     /// 返回 true 表示进行了恢复尝试。
+    /// force：即使 CoreGraphics 报告内建屏已是活动状态也再打开一次
+    /// （实测拔线后系统会把内建屏标成活动的主屏，但屏幕实际仍是黑的）。
     @discardableResult
-    private func restoreBuiltinIfNeeded() -> Bool {
+    private func restoreBuiltinIfNeeded(force: Bool = false) -> Bool {
         guard let builtinID else { return false }
         var active = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
         CGGetActiveDisplayList(16, &active, &count)
         let activeIDs = active.prefix(Int(count))
-        if activeIDs.contains(builtinID) { return false }
         let hasExternal = activeIDs.contains { $0 != builtinID && CGDisplayIsBuiltin($0) == 0 }
         if hasExternal { return false }
-        guard disabledByUs || count == 0 else { return false }
-        DisplayLog.write("restore: active=\(Array(activeIDs)) builtin=\(builtinID) disabledByUs=\(disabledByUs)")
+        let lidClosed = Self.isLidClosed()
+        if activeIDs.contains(builtinID) {
+            guard force, !lidClosed else { return false }
+            DisplayLog.write("force restore: builtin reported active, active=\(Array(activeIDs))")
+            setBuiltin(enabled: true)
+            return true
+        }
+        // 开盖时没有外接屏，内建屏无论是谁关的都应该亮着
+        guard disabledByUs || count == 0 || !lidClosed else { return false }
+        DisplayLog.write("restore: active=\(Array(activeIDs)) builtin=\(builtinID) disabledByUs=\(disabledByUs) lidClosed=\(lidClosed)")
         setBuiltin(enabled: true)
         return true
+    }
+
+    /// 合盖状态（IOPMrootDomain 的 AppleClamshellState）
+    static func isLidClosed() -> Bool {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        let value = IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString,
+                                                    kCFAllocatorDefault, 0)?.takeRetainedValue()
+        return (value as? Bool) ?? false
     }
 
     /// 显示器被移除后系统状态可能还没稳定：立刻检查一次，再分几次复查
@@ -209,7 +236,8 @@ final class DisplayManager {
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    if self.restoreBuiltinIfNeeded() { self.refresh() }
+                    // 1 秒时系统状态基本稳定，强制再打开一次内建屏
+                    if self.restoreBuiltinIfNeeded(force: delay == 1) { self.refresh() }
                 }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
