@@ -4,6 +4,8 @@ import Observation
 
 extension Notification.Name {
     static let pulseDisplaysChanged = Notification.Name("PulseDisplaysChanged")
+    /// 有显示器被移除：需要立即检查是否要恢复内建屏
+    static let pulseDisplayRemoved = Notification.Name("PulseDisplayRemoved")
 }
 
 /// CoreGraphics 显示器重配置回调（C 函数指针，不能捕获上下文，用通知转发）
@@ -11,7 +13,11 @@ private func displayReconfigurationCallback(_ display: CGDirectDisplayID,
                                             _ flags: CGDisplayChangeSummaryFlags,
                                             _ userInfo: UnsafeMutableRawPointer?) {
     if flags.contains(.beginConfigurationFlag) { return }
+    let removed = flags.contains(.removeFlag) || flags.contains(.disabledFlag)
     DispatchQueue.main.async {
+        if removed {
+            NotificationCenter.default.post(name: .pulseDisplayRemoved, object: nil)
+        }
         NotificationCenter.default.post(name: .pulseDisplaysChanged, object: nil)
     }
 }
@@ -44,7 +50,10 @@ final class DisplayManager {
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var lastExternalCount = -1
     @ObservationIgnored private var pendingRefresh: DispatchWorkItem?
-    @ObservationIgnored private var observer: NSObjectProtocol?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var watchdog: DispatchSourceTimer?
+    @ObservationIgnored private var napActivity: NSObjectProtocol?
+    @ObservationIgnored private var restoreChecks: [DispatchWorkItem] = []
 
     private typealias ConfigureDisplayEnabledFn = @convention(c) (CGDisplayConfigRef?, CGDirectDisplayID, Bool) -> CGError
     @ObservationIgnored private let configureEnabled: ConfigureDisplayEnabledFn? = {
@@ -66,14 +75,28 @@ final class DisplayManager {
     }
 
     func start() {
-        observer = NotificationCenter.default.addObserver(
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
             forName: .pulseDisplaysChanged, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.scheduleRefresh() }
+        })
+        observers.append(center.addObserver(
+            forName: .pulseDisplayRemoved, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleRestoreChecks() }
+        })
+        // 唤醒后显示器列表可能已变化（拔线时机器可能进入了睡眠）
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            observers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleRestoreChecks() }
+            })
         }
         CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, nil)
         refresh()
         evaluateAutomation()
+        updateWatchdog()
         refreshDDC()
     }
 
@@ -131,6 +154,7 @@ final class DisplayManager {
         builtinActive = builtinID.map { activeSet.contains($0) } ?? false
         externalCount = activeSet.filter { $0 != builtinID && CGDisplayIsBuiltin($0) == 0 }.count
         if builtinActive { disabledByUs = false }
+        updateWatchdog()
     }
 
     // MARK: - 自动化
@@ -140,13 +164,72 @@ final class DisplayManager {
         defer { lastExternalCount = ext }
 
         // 安全兜底：没有外接屏且内建屏处于关闭状态时，立即恢复内建屏
-        if ext == 0, !builtinActive, disabledByUs {
-            setBuiltin(enabled: true)
-            return
-        }
+        if restoreBuiltinIfNeeded() { return }
         // 外接屏从无到有（或启动时已连接）时自动关闭内建屏
         if settings.autoDisableBuiltin, ext > 0, lastExternalCount <= 0, builtinActive {
             setBuiltin(enabled: false)
+        }
+    }
+
+    // MARK: - 内建屏恢复兜底
+
+    /// 直接查询 CoreGraphics（不用缓存的状态）：没有任何外接屏处于活动状态，
+    /// 而内建屏是被我们关掉的（或此刻一块活动屏幕都没有），就重新打开内建屏。
+    /// 返回 true 表示进行了恢复尝试。
+    @discardableResult
+    private func restoreBuiltinIfNeeded() -> Bool {
+        guard let builtinID else { return false }
+        var active = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(16, &active, &count)
+        let activeIDs = active.prefix(Int(count))
+        if activeIDs.contains(builtinID) { return false }
+        let hasExternal = activeIDs.contains { $0 != builtinID && CGDisplayIsBuiltin($0) == 0 }
+        if hasExternal { return false }
+        guard disabledByUs || count == 0 else { return false }
+        setBuiltin(enabled: true)
+        return true
+    }
+
+    /// 显示器被移除后系统状态可能还没稳定：立刻检查一次，再分几次复查
+    private func scheduleRestoreChecks() {
+        restoreChecks.forEach { $0.cancel() }
+        restoreChecks = [0, 0.3, 1, 2.5, 5].map { delay in
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if self.restoreBuiltinIfNeeded() { self.refresh() }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return work
+        }
+    }
+
+    /// 内建屏被我们关闭期间，每 2 秒做一次轻量检查（只读两个显示器列表），
+    /// 这样即使错过了重配置回调或恢复失败，也会自动重试。
+    /// 同时阻止 App Nap 推迟这个定时器。
+    private func updateWatchdog() {
+        let needed = disabledByUs
+        if needed, watchdog == nil {
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(250))
+            timer.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if self.restoreBuiltinIfNeeded() { self.refresh() }
+                }
+            }
+            timer.resume()
+            watchdog = timer
+            napActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: "Pulse 监控外接显示器，以便及时恢复内建屏")
+        } else if !needed, let timer = watchdog {
+            timer.cancel()
+            watchdog = nil
+            if let napActivity { ProcessInfo.processInfo.endActivity(napActivity) }
+            napActivity = nil
         }
     }
 
@@ -200,6 +283,7 @@ final class DisplayManager {
         }
         disabledByUs = !enabled
         builtinActive = enabled
+        updateWatchdog()
         scheduleRefresh()
         return true
     }
