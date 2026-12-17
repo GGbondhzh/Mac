@@ -55,7 +55,7 @@
 需要：macOS 26、Xcode 26（或对应的 Command Line Tools）。
 
 ```bash
-git clone https://github.com/zihaohe1206-cloud/Mac.git
+git clone https://github.com/GGbondhzh/Mac.git
 cd Mac
 ./scripts/build.sh --run       # 构建 build/Pulse.app 并启动
 ./scripts/build.sh --install   # 构建并安装到 /Applications
