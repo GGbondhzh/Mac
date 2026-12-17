@@ -13,6 +13,7 @@ private func displayReconfigurationCallback(_ display: CGDirectDisplayID,
                                             _ flags: CGDisplayChangeSummaryFlags,
                                             _ userInfo: UnsafeMutableRawPointer?) {
     if flags.contains(.beginConfigurationFlag) { return }
+    DisplayLog.write("reconfig display=\(display) flags=0x\(String(flags.rawValue, radix: 16)) builtin=\(CGDisplayIsBuiltin(display) != 0)")
     let removed = flags.contains(.removeFlag) || flags.contains(.disabledFlag)
     DispatchQueue.main.async {
         if removed {
@@ -81,6 +82,15 @@ final class DisplayManager {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.scheduleRefresh() }
         })
+        observers.append(center.addObserver(
+            forName: .pulseEmergencyBuiltinOn, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                DisplayLog.write("emergency hotkey pressed")
+                self?.setBuiltin(enabled: true)
+            }
+        })
+        EmergencyHotKey.register()
         observers.append(center.addObserver(
             forName: .pulseDisplayRemoved, object: nil, queue: .main
         ) { [weak self] _ in
@@ -187,6 +197,7 @@ final class DisplayManager {
         let hasExternal = activeIDs.contains { $0 != builtinID && CGDisplayIsBuiltin($0) == 0 }
         if hasExternal { return false }
         guard disabledByUs || count == 0 else { return false }
+        DisplayLog.write("restore: active=\(Array(activeIDs)) builtin=\(builtinID) disabledByUs=\(disabledByUs)")
         setBuiltin(enabled: true)
         return true
     }
@@ -251,6 +262,9 @@ final class DisplayManager {
     @discardableResult
     func setBuiltin(enabled: Bool) -> Bool {
         lastError = nil
+        defer {
+            DisplayLog.write("setBuiltin(\(enabled)) builtin=\(builtinID.map(String.init) ?? "nil") ext=\(externalCount) error=\(lastError ?? "none")")
+        }
         guard let configureEnabled else {
             lastError = "无法加载 CGSConfigureDisplayEnabled"
             return false

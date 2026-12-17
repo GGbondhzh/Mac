@@ -194,6 +194,9 @@ private struct DisplayTab: View {
                     }
                 Toggle("退出 Pulse 时恢复内建屏", isOn: $settings.restoreBuiltinOnQuit)
 
+                Text("黑屏时按 ⌃⌥⌘B 强制打开内建屏")
+                    .font(.caption).foregroundStyle(.secondary)
+
                 if let err = displays.lastError {
                     Label(err, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
