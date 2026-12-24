@@ -7,7 +7,10 @@ import SwiftUI
 @MainActor
 @Observable
 final class PanelUIState {
-    var tab: PanelView.Tab = .monitor
+    var tab: PanelView.Tab = .monitor {
+        didSet { if tab != .settings { showingMouseSettings = false } }
+    }
+    var showingMouseSettings = false
     var sortAppsByMemory = false
 }
 
@@ -22,14 +25,13 @@ struct PanelView: View {
     @Bindable var ui: PanelUIState
 
     enum Tab: String, CaseIterable, Identifiable {
-        case monitor = "监控", apps = "应用", display = "显示器", mouse = "鼠标", uninstall = "卸载", settings = "设置"
+        case monitor = "监控", apps = "应用", display = "显示器", uninstall = "卸载", settings = "设置"
         var id: String { rawValue }
         var symbol: String {
             switch self {
             case .monitor: "waveform.path.ecg"
             case .apps: "list.bullet.rectangle"
             case .display: "display.2"
-            case .mouse: "computermouse"
             case .uninstall: "trash"
             case .settings: "gearshape"
             }
@@ -52,8 +54,14 @@ struct PanelView: View {
                 case .apps: AppsTab(snapshot: monitor.snapshot, ui: ui, uninstaller: uninstaller)
                 case .uninstall: UninstallTab(model: uninstaller)
                 case .display: DisplayTab(displays: displays, keepAwake: keepAwake, settings: settings)
-                case .mouse: MouseTab(mouse: mouse)
-                case .settings: SettingsTab(settings: settings, updater: updater)
+                case .settings:
+                    if ui.showingMouseSettings {
+                        MouseSettingsView(mouse: mouse) { ui.showingMouseSettings = false }
+                    } else {
+                        SettingsTab(settings: settings, updater: updater, mouse: mouse) {
+                            ui.showingMouseSettings = true
+                        }
+                    }
                 }
             }
         }
@@ -63,7 +71,7 @@ struct PanelView: View {
             switch tab {
             case .monitor: monitor.panelNeeds = .all
             case .apps: monitor.panelNeeds = .processes
-            case .display, .mouse, .settings, .uninstall: monitor.panelNeeds = []
+            case .display, .settings, .uninstall: monitor.panelNeeds = []
             }
             if tab == .uninstall { uninstaller.loadAppsIfNeeded() }
             if tab == .settings { updater.checkIfStale() }
@@ -238,9 +246,33 @@ private struct DisplayTab: View {
 private struct SettingsTab: View {
     @Bindable var settings: Settings
     let updater: Updater
+    let mouse: MouseController
+    let openMouseSettings: () -> Void
 
     var body: some View {
         VStack(spacing: 10) {
+            GlassCard(title: "通用", symbol: "gearshape") {
+                Button(action: openMouseSettings) {
+                    HStack(spacing: 6) {
+                        Label("鼠标", systemImage: "computermouse")
+                        Spacer()
+                        Text(mouseStatus).font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .frame(minHeight: 22)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("设置滚轮和侧键")
+                Divider().opacity(0.4)
+                Toggle(isOn: $settings.launchAtLogin) {
+                    Text("登录时启动").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+
             GlassCard(title: "菜单栏显示", symbol: "menubar.rectangle") {
                 Toggle("CPU 占用", isOn: $settings.showCPU)
                 Toggle("内存占用", isOn: $settings.showMemory)
@@ -269,23 +301,28 @@ private struct SettingsTab: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            GlassCard(title: "通用", symbol: "gearshape") {
-                Toggle("登录时启动", isOn: $settings.launchAtLogin)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-            }
-
             UpdateCard(updater: updater)
 
             HStack {
                 Text("Pulse \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")")
                     .font(.caption).foregroundStyle(.secondary)
+                    .help(Bundle.main.bundlePath)
                 Spacer()
                 Button("退出 Pulse") { NSApp.terminate(nil) }
                     .buttonStyle(.glass)
                     .keyboardShortcut("q")
             }
             .padding(.horizontal, 4)
+        }
+    }
+
+    private var mouseStatus: String {
+        switch mouse.status {
+        case .off: "已关闭"
+        case .idle: "未选择功能"
+        case .needsPermission: "待授权"
+        case .running: "已开启"
+        case .failed: "未生效"
         }
     }
 }

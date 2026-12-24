@@ -1,10 +1,22 @@
 import SwiftUI
 
-struct MouseTab: View {
+struct MouseSettingsView: View {
     @Bindable var mouse: MouseController
+    let goBack: () -> Void
 
     var body: some View {
         VStack(spacing: 10) {
+            Text("鼠标")
+                .font(.headline)
+                .frame(maxWidth: .infinity, minHeight: 26)
+                .overlay(alignment: .leading) {
+                    Button("设置", systemImage: "chevron.left", action: goBack)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.tint)
+                        .accessibilityLabel("返回设置")
+                        .keyboardShortcut("[", modifiers: .command)
+                }
+
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(isOn: $mouse.options.enabled) {
                     Label("鼠标增强", systemImage: "computermouse")

@@ -15,8 +15,11 @@ cp "$BIN_DIR/Pulse" "$APP/Contents/MacOS/Pulse"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 iconutil -c icns Resources/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 strip -x "$APP/Contents/MacOS/Pulse" 2>/dev/null || true
-# 记录源码目录，供 App 内「一键更新」使用
+# 记录源码目录和构建时的提交，供 App 内「一键更新」使用
 /usr/libexec/PlistBuddy -c "Add :PulseSourceDir string $(pwd)" "$APP/Contents/Info.plist"
+if revision="$(git rev-parse --verify HEAD 2>/dev/null)"; then
+  /usr/libexec/PlistBuddy -c "Add :PulseSourceRevision string $revision" "$APP/Contents/Info.plist"
+fi
 codesign --force --sign - "$APP"
 
 echo "✅ 已生成 $APP"

@@ -48,7 +48,9 @@ final class Updater {
         }
         state = .checking
         lastCheck = Date()
-        run(["--check"], onLine: nil) { [weak self] status, output in
+        // 源码可能已在本机更新，但「应用程序」中的运行版本还未重新构建。
+        let revision = Bundle.main.object(forInfoDictionaryKey: "PulseSourceRevision") as? String
+        run(["--check", revision ?? ""], onLine: nil) { [weak self] status, output in
             guard let self else { return }
             let lines = output.split(separator: "\n").map(String.init)
             if status == 0, let first = lines.first, let count = Int(first.trimmingCharacters(in: .whitespaces)) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pulse 自更新（由 App 内「更新」按钮调用，也可手动运行）
-#   update.sh --check            输出：第一行为可更新的提交数，之后是提交摘要
+#   update.sh --check [已安装版本的提交号]  输出：第一行为可更新的提交数，之后是提交摘要
 #   update.sh --apply [目标.app]  拉取 + 构建 + 覆盖安装到目标路径（默认 build/Pulse.app）
 # PR 合并后，如果当前还在功能分支上，会自动切换到 main 跟踪。
 set -euo pipefail
@@ -25,8 +25,16 @@ fi
 
 case "${1:-}" in
   --check)
-    git rev-list --count "HEAD..$ref"
-    git log --format='%s' "HEAD..$ref" | head -5
+    # 源码可能已拉到最新版，但正在运行的 App 仍是旧版。
+    base=HEAD
+    installed="${2:-}"
+    if [[ "$installed" =~ ^[0-9a-f]{40}$ ]] &&
+       [[ "$(git cat-file -t "$installed" 2>/dev/null)" == commit ]] &&
+       git merge-base --is-ancestor "$installed" "$ref"; then
+      base="$installed"
+    fi
+    git rev-list --count "$base..$ref"
+    git log -5 --format='%s' "$base..$ref"
     ;;
   --apply)
     target="${2:-}"
@@ -51,7 +59,7 @@ case "${1:-}" in
     echo "▸ 完成"
     ;;
   *)
-    echo "用法：$0 --check | --apply [目标.app]" >&2
+    echo "用法：$0 --check [已安装版本的提交号] | --apply [目标.app]" >&2
     exit 1
     ;;
 esac
