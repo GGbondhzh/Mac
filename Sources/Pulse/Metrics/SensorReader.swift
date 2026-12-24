@@ -62,25 +62,26 @@ final class SensorReader {
         return .other
     }
 
-    func read() -> Result? {
+    func read(includeGPU: Bool) -> Result? {
         guard client != nil, let copyEvent, let getFloat, !sensors.isEmpty else { return nil }
-        var cpuSum = 0.0, cpuN = 0
-        var gpuSum = 0.0, gpuN = 0
-        var otherMax: Double?
-        for sensor in sensors {
-            let ptr = Unmanaged.passUnretained(sensor.service).toOpaque()
-            guard let eventRaw = copyEvent(ptr, Self.eventTypeTemperature, 0, 0) else { continue }
-            let event = Unmanaged<AnyObject>.fromOpaque(eventRaw).takeRetainedValue()
-            let t = getFloat(Unmanaged.passUnretained(event).toOpaque(), Self.temperatureField)
-            guard t > 0, t < 150 else { continue }
-            switch sensor.kind {
-            case .cpu: cpuSum += t; cpuN += 1
-            case .gpu: gpuSum += t; gpuN += 1
-            case .other: otherMax = max(otherMax ?? t, t)
+
+        func temperature(_ kind: Kind) -> Double? {
+            var value = 0.0, count = 0
+            for sensor in sensors where sensor.kind == kind {
+                let ptr = Unmanaged.passUnretained(sensor.service).toOpaque()
+                guard let event = copyEvent(ptr, Self.eventTypeTemperature, 0, 0) else { continue }
+                defer { Unmanaged<AnyObject>.fromOpaque(event).release() }
+                let t = getFloat(event, Self.temperatureField)
+                guard t > 0, t < 150 else { continue }
+                value = kind == .other ? max(value, t) : value + t
+                count += 1
             }
+            guard count > 0 else { return nil }
+            return kind == .other ? value : value / Double(count)
         }
-        let cpu = cpuN > 0 ? cpuSum / Double(cpuN) : otherMax
-        let gpu = gpuN > 0 ? gpuSum / Double(gpuN) : nil
-        return Result(cpu: cpu, gpu: gpu)
+
+        // 每次 copyEvent 都要跨进程。仅 CPU 组没有有效值时才读取备用温度。
+        let cpu = temperature(.cpu) ?? temperature(.other)
+        return Result(cpu: cpu, gpu: includeGPU ? temperature(.gpu) : nil)
     }
 }

@@ -16,6 +16,7 @@ final class Settings {
 
     /// 面板关闭时的采样间隔（秒）。面板打开时固定 1 秒。
     var interval: Double { didSet { save(interval, "interval") } }
+    var coalesceMenuUpdates: Bool { didSet { save(coalesceMenuUpdates, "coalesceMenuUpdates") } }
 
     // 菜单栏显示项
     var showCPU: Bool { didSet { save(showCPU, "showCPU") } }
@@ -47,6 +48,7 @@ final class Settings {
     private init() {
         defaults.register(defaults: [
             "interval": 2.0,
+            "coalesceMenuUpdates": true,
             "showCPU": true,
             "showMemory": true,
             "showNetwork": false,
@@ -57,6 +59,7 @@ final class Settings {
             "externalBrightness": 50.0,
         ])
         interval = defaults.double(forKey: "interval")
+        coalesceMenuUpdates = defaults.bool(forKey: "coalesceMenuUpdates")
         showCPU = defaults.bool(forKey: "showCPU")
         showMemory = defaults.bool(forKey: "showMemory")
         showNetwork = defaults.bool(forKey: "showNetwork")

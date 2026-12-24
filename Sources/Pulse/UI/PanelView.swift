@@ -14,19 +14,22 @@ final class PanelUIState {
 struct PanelView: View {
     let monitor: Monitor
     let displays: DisplayManager
+    let keepAwake: KeepAwakeController
+    let mouse: MouseController
     let uninstaller: Uninstaller
     let updater: Updater
     @Bindable var settings: Settings
     @Bindable var ui: PanelUIState
 
     enum Tab: String, CaseIterable, Identifiable {
-        case monitor = "监控", apps = "应用", display = "显示器", uninstall = "卸载", settings = "设置"
+        case monitor = "监控", apps = "应用", display = "显示器", mouse = "鼠标", uninstall = "卸载", settings = "设置"
         var id: String { rawValue }
         var symbol: String {
             switch self {
             case .monitor: "waveform.path.ecg"
             case .apps: "list.bullet.rectangle"
             case .display: "display.2"
+            case .mouse: "computermouse"
             case .uninstall: "trash"
             case .settings: "gearshape"
             }
@@ -48,7 +51,8 @@ struct PanelView: View {
                 case .monitor: MonitorTab(snapshot: monitor.snapshot)
                 case .apps: AppsTab(snapshot: monitor.snapshot, ui: ui, uninstaller: uninstaller)
                 case .uninstall: UninstallTab(model: uninstaller)
-                case .display: DisplayTab(displays: displays, settings: settings)
+                case .display: DisplayTab(displays: displays, keepAwake: keepAwake, settings: settings)
+                case .mouse: MouseTab(mouse: mouse)
                 case .settings: SettingsTab(settings: settings, updater: updater)
                 }
             }
@@ -56,7 +60,11 @@ struct PanelView: View {
         .padding(14)
         .frame(width: 360)
         .onChange(of: ui.tab, initial: true) { _, tab in
-            monitor.processesVisible = (tab == .apps)
+            switch tab {
+            case .monitor: monitor.panelNeeds = .all
+            case .apps: monitor.panelNeeds = .processes
+            case .display, .mouse, .settings, .uninstall: monitor.panelNeeds = []
+            }
             if tab == .uninstall { uninstaller.loadAppsIfNeeded() }
             if tab == .settings { updater.checkIfStale() }
         }
@@ -150,10 +158,13 @@ private struct MonitorTab: View {
 
 private struct DisplayTab: View {
     let displays: DisplayManager
+    let keepAwake: KeepAwakeController
     @Bindable var settings: Settings
 
     var body: some View {
         VStack(spacing: 10) {
+            KeepAwakeCard(controller: keepAwake)
+
             GlassCard(title: "显示器", symbol: "display.2") {
                 ForEach(displays.displays) { d in
                     HStack {
@@ -250,8 +261,12 @@ private struct SettingsTab: View {
                     Text("5 秒").tag(5.0)
                 }
                 .pickerStyle(.segmented)
-                Text("面板打开时固定每秒刷新。")
+                Toggle("合并菜单栏小幅波动", isOn: $settings.coalesceMenuUpdates)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                Text("面板关闭时，小幅变化最多延后一次显示。面板打开时每秒刷新。")
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             GlassCard(title: "通用", symbol: "gearshape") {

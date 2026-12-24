@@ -85,7 +85,7 @@ final class Sampler: @unchecked Sendable {
                 snapshot.gpuHistory = gpuHistory.values
             }
         }
-        if needs.contains(.sensors), let r = sensorReader.read() {
+        if needs.contains(.sensors), let r = sensorReader.read(includeGPU: needs.contains(.gpu)) {
             snapshot.cpuTemp = r.cpu
             snapshot.gpuTemp = r.gpu
         }

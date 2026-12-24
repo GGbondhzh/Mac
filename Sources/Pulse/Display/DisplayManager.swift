@@ -50,7 +50,7 @@ final class DisplayManager {
     @ObservationIgnored let ddc = DDCController()
     @ObservationIgnored private let settings: Settings
     @ObservationIgnored private let defaults = UserDefaults.standard
-    @ObservationIgnored private var lastExternalCount = -1
+    @ObservationIgnored private var automation = DisplayAutomation()
     @ObservationIgnored private var pendingRefresh: DispatchWorkItem?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var watchdog: DispatchSourceTimer?
@@ -97,29 +97,43 @@ final class DisplayManager {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.scheduleRestoreChecks() }
         })
-        // 唤醒后显示器列表可能已变化（拔线时机器可能进入了睡眠）
+        // 仅显示器休眠时 Mac 仍会运行，也需要暂停看门狗。
         let ws = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             observers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.scheduleRestoreChecks() }
+                MainActor.assumeIsolated { self?.powerChanged(name) }
             })
         }
         CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, nil)
-        refresh()
-        evaluateAutomation()
+        checkDisplays()
         updateWatchdog()
         refreshDDC()
     }
 
     // MARK: - 状态
 
+    private func powerChanged(_ name: Notification.Name) {
+        automation.powerChanged(name, builtinDisabled: disabledByUs, now: ProcessInfo.processInfo.systemUptime)
+        DisplayLog.write("power=\(name.rawValue) asleep=\(automation.isAsleep) disabledByUs=\(disabledByUs)")
+        if automation.isAsleep {
+            pendingRefresh?.cancel()
+            restoreChecks.forEach { $0.cancel() }
+        }
+        if automation.canCheckDisplays {
+            scheduleRestoreChecks()
+            scheduleRefresh()
+        }
+        updateWatchdog()
+    }
+
     private func scheduleRefresh() {
+        guard automation.canCheckDisplays else { return }
         pendingRefresh?.cancel()
         // 重配置会连续回调多次，合并后再处理；同时等待 NSScreen 更新
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                self?.refresh()
-                self?.evaluateAutomation()
+                self?.checkDisplays()
                 self?.refreshDDC()
             }
         }
@@ -127,19 +141,67 @@ final class DisplayManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
     }
 
-    func refresh() {
-        let maxDisplays: UInt32 = 16
-        var online = [CGDirectDisplayID](repeating: 0, count: Int(maxDisplays))
-        var onlineCount: UInt32 = 0
-        CGGetOnlineDisplayList(maxDisplays, &online, &onlineCount)
-        var active = [CGDirectDisplayID](repeating: 0, count: Int(maxDisplays))
-        var activeCount: UInt32 = 0
-        CGGetActiveDisplayList(maxDisplays, &active, &activeCount)
+    private static func activeDisplays() -> Set<CGDirectDisplayID>? {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return nil }
+        return Set(ids.prefix(Int(count)))
+    }
 
-        let activeSet = Set(active.prefix(Int(activeCount)))
-        var ids = Set(online.prefix(Int(onlineCount))).union(activeSet)
+    /// 重配置、唤醒复查和看门狗共用同一套判断，查询失败不当成拔线。
+    private func checkDisplays(watchdogTick: Bool = false) {
+        guard automation.canCheckDisplays, let activeSet = Self.activeDisplays() else { return }
+        let external = activeSet.filter { Self.isPhysicalExternal($0, builtinID: builtinID) }
+        if watchdogTick, !external.isEmpty, let builtinID, !activeSet.contains(builtinID) { return }
+
+        var online = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(16, &online, &count) == .success else { return }
+        var ids = Set(online.prefix(Int(count))).union(activeSet)
+        if let id = ids.first(where: { CGDisplayIsBuiltin($0) != 0 }), builtinID != id {
+            builtinID = id
+            defaults.set(NSNumber(value: id), forKey: "builtinDisplayID")
+        }
         if let builtinID { ids.insert(builtinID) }
 
+        let active = builtinID.map { activeSet.contains($0) } ?? false
+        // 睡眠通知可能晚到。休眠中的屏幕仍然在线，但不在活动列表里。
+        let externalAsleep = online.prefix(Int(count)).contains {
+            CGDisplayIsAsleep($0) != 0 && Self.isPhysicalExternal($0, builtinID: builtinID)
+        }
+        let action = automation.evaluate(hasExternal: !external.isEmpty, builtinActive: active,
+                                         externalAsleep: externalAsleep, autoDisable: settings.autoDisableBuiltin,
+                                         now: ProcessInfo.processInfo.systemUptime)
+        guard action != .wait else { return }
+
+        builtinActive = active
+        externalCount = external.count
+        updateDisplays(ids: ids, activeSet: activeSet)
+        guard let builtinID else { return }
+        if builtinActive {
+            disabledByUs = false
+        } else if hasExternal, !disabledByUs, !Self.isLidClosed() {
+            // 系统可能记住了上次的关屏配置，开盖时同样需要监控拔线。
+            DisplayLog.write("builtin off with lid open and external connected; adopting as disabledByUs")
+            disabledByUs = true
+        }
+        updateWatchdog()
+
+        switch action {
+        case .restore:
+            // 合盖时等开盖再恢复，除非已没有任何活动屏幕。
+            guard activeSet.isEmpty || !Self.isLidClosed() else { return }
+            guard Self.activeDisplays() == activeSet else { return }
+            DisplayLog.write("restore: active=\(activeSet.map { "\($0) \(Self.describe($0))" }) builtin=\(builtinID) disabledByUs=\(disabledByUs)")
+            configureBuiltin(enabled: true)
+        case .disable:
+            configureBuiltin(enabled: false)
+        case .unchanged, .wait:
+            break
+        }
+    }
+
+    private func updateDisplays(ids: Set<CGDirectDisplayID>, activeSet: Set<CGDirectDisplayID>) {
         var names: [CGDirectDisplayID: String] = [:]
         for screen in NSScreen.screens {
             if let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
@@ -151,10 +213,6 @@ final class DisplayManager {
         var result: [Display] = []
         for id in ids.sorted() {
             let isBuiltin = CGDisplayIsBuiltin(id) != 0 || id == builtinID
-            if CGDisplayIsBuiltin(id) != 0, builtinID != id {
-                builtinID = id
-                defaults.set(NSNumber(value: id), forKey: "builtinDisplayID")
-            }
             let name = names[id] ?? (isBuiltin ? "内建显示器" : "显示器 \(id)")
             result.append(Display(id: id, name: name, isBuiltin: isBuiltin,
                                   isActive: activeSet.contains(id), isMain: id == mainID))
@@ -162,56 +220,9 @@ final class DisplayManager {
         result.sort { ($0.isBuiltin ? 0 : 1, $0.id) < ($1.isBuiltin ? 0 : 1, $1.id) }
 
         displays = result
-        builtinActive = builtinID.map { activeSet.contains($0) } ?? false
-        externalCount = activeSet.filter { Self.isPhysicalExternal($0, builtinID: builtinID) }.count
-        if builtinActive {
-            disabledByUs = false
-        } else if externalCount > 0, !disabledByUs, builtinID != nil, !Self.isLidClosed() {
-            // 开盖时内建屏被系统关掉了（通常是系统记住了之前 Pulse 关屏的配置）：
-            // 也当作我们关的，这样拔线后一定会恢复
-            DisplayLog.write("builtin off with lid open and external connected; adopting as disabledByUs")
-            disabledByUs = true
-        }
-        updateWatchdog()
-    }
-
-    // MARK: - 自动化
-
-    private func evaluateAutomation() {
-        let ext = externalCount
-        defer { lastExternalCount = ext }
-
-        // 安全兜底：没有外接屏且内建屏处于关闭状态时，立即恢复内建屏
-        if restoreBuiltinIfNeeded() { return }
-        // 外接屏从无到有（或启动时已连接）时自动关闭内建屏
-        if settings.autoDisableBuiltin, ext > 0, lastExternalCount <= 0, builtinActive {
-            setBuiltin(enabled: false)
-        }
     }
 
     // MARK: - 内建屏恢复兜底
-
-    /// 直接查询 CoreGraphics（不用缓存的状态）：没有任何外接屏处于活动状态，
-    /// 而内建屏是被我们关掉的（或此刻一块活动屏幕都没有），就重新打开内建屏。
-    /// 返回 true 表示进行了恢复尝试。
-    @discardableResult
-    private func restoreBuiltinIfNeeded() -> Bool {
-        guard let builtinID else { return false }
-        var active = [CGDirectDisplayID](repeating: 0, count: 16)
-        var count: UInt32 = 0
-        CGGetActiveDisplayList(16, &active, &count)
-        let activeIDs = active.prefix(Int(count))
-        let hasExternal = activeIDs.contains { Self.isPhysicalExternal($0, builtinID: builtinID) }
-        if hasExternal { return false }
-        let lidClosed = Self.isLidClosed()
-        if activeIDs.contains(builtinID) { return false }
-        // 开盖且没有真实外接屏：内建屏无论是谁关的都应该亮着。
-        // 合盖时等开盖再恢复（看门狗会继续检查）
-        guard !lidClosed || count == 0 else { return false }
-        DisplayLog.write("restore: active=\(activeIDs.map { "\($0) \(Self.describe($0))" }) builtin=\(builtinID) disabledByUs=\(disabledByUs) lidClosed=\(lidClosed)")
-        setBuiltin(enabled: true)
-        return true
-    }
 
     /// 真实的外接显示器。内建屏关闭时拔掉最后一块外接屏，macOS 会自动生成一块
     /// 虚拟（headless）屏幕并设为主屏，屏幕实际是黑的；它没有 EDID：
@@ -239,14 +250,14 @@ final class DisplayManager {
         return (value as? Bool) ?? false
     }
 
-    /// 显示器被移除后系统状态可能还没稳定：立刻检查一次，再分几次复查
+    /// 唤醒或拔线时显示配置可能还没稳定，立刻检查一次，再分几次复查。
     private func scheduleRestoreChecks() {
+        guard automation.canCheckDisplays else { return }
         restoreChecks.forEach { $0.cancel() }
-        restoreChecks = [0, 0.3, 1, 2.5, 5].map { delay in
+        restoreChecks = DisplayAutomation.checkDelays.map { delay in
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if self.restoreBuiltinIfNeeded() { self.refresh() }
+                    self?.checkDisplays()
                 }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -254,18 +265,17 @@ final class DisplayManager {
         }
     }
 
-    /// 内建屏被我们关闭期间，每 2 秒做一次轻量检查（只读两个显示器列表），
+    /// 内建屏被我们关闭期间，每 2 秒做一次轻量检查，屏幕休眠时暂停。
     /// 这样即使错过了重配置回调或恢复失败，也会自动重试。
     /// 同时阻止 App Nap 推迟这个定时器。
     private func updateWatchdog() {
-        let needed = disabledByUs
+        let needed = disabledByUs && !automation.isAsleep
         if needed, watchdog == nil {
             let timer = DispatchSource.makeTimerSource(queue: .main)
             timer.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(250))
             timer.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if self.restoreBuiltinIfNeeded() { self.refresh() }
+                    self?.checkDisplays(watchdogTick: true)
                 }
             }
             timer.resume()
@@ -298,6 +308,12 @@ final class DisplayManager {
 
     @discardableResult
     func setBuiltin(enabled: Bool) -> Bool {
+        if enabled { automation.userEnabledBuiltin() }
+        return configureBuiltin(enabled: enabled)
+    }
+
+    @discardableResult
+    private func configureBuiltin(enabled: Bool) -> Bool {
         lastError = nil
         defer {
             DisplayLog.write("setBuiltin(\(enabled)) builtin=\(builtinID.map(String.init) ?? "nil") ext=\(externalCount) error=\(lastError ?? "none")")
@@ -310,9 +326,12 @@ final class DisplayManager {
             lastError = "未找到内建显示器"
             return false
         }
-        if !enabled, externalCount == 0 {
-            lastError = "没有外接显示器时不能关闭内建屏"
-            return false
+        if !enabled {
+            guard !automation.isAsleep, let active = Self.activeDisplays(),
+                  active.contains(where: { Self.isPhysicalExternal($0, builtinID: builtinID) }) else {
+                lastError = "没有外接显示器时不能关闭内建屏"
+                return false
+            }
         }
 
         var config: CGDisplayConfigRef?

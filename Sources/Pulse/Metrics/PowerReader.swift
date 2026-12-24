@@ -30,6 +30,13 @@ final class PowerReader {
         var gpu: Double
         var ane: Double
         var total: Double { cpu + gpu + ane }
+
+        static func field(for name: String) -> WritableKeyPath<Result, Double>? {
+            if name == "CPU Energy" { return \.cpu }
+            if name == "GPU Energy" { return \.gpu }
+            if name.hasPrefix("ANE") { return \.ane }
+            return nil
+        }
     }
 
     init() {
@@ -44,13 +51,35 @@ final class PowerReader {
 
         guard let channelsRaw = copyChannels("Energy Model" as CFString, nil, 0, 0, 0) else { return }
         let channels = Unmanaged<CFMutableDictionary>.fromOpaque(channelsRaw).takeRetainedValue()
-        self.channels = channels
+        func subscribe(_ request: CFMutableDictionary) -> Bool {
+            var subscribedRaw: UnsafeMutableRawPointer?
+            guard let sub = createSubscription(nil, request, &subscribedRaw, 0, nil),
+                  let subscribedRaw else { return false }
+            self.channels = request
+            subscription = sub
+            // 所有权语义不明确，取 unretained（最多泄漏一次，避免过度释放）
+            subscribed = Unmanaged<CFMutableDictionary>.fromOpaque(subscribedRaw).takeUnretainedValue()
+            return true
+        }
 
-        var subscribedRaw: UnsafeMutableRawPointer?
-        guard let sub = createSubscription(nil, channels, &subscribedRaw, 0, nil), let subscribedRaw else { return }
-        subscription = sub
-        // 所有权语义不明确，取 unretained（最多泄漏一次，避免过度释放）
-        subscribed = Unmanaged<CFMutableDictionary>.fromOpaque(subscribedRaw).takeUnretainedValue()
+        // 只为展示的通道采样和计算差值。若通道结构变化或精简订阅失败，回退到完整组。
+        if let request = selectedChannels(channels), subscribe(request) { return }
+        _ = subscribe(channels)
+    }
+
+    private func selectedChannels(_ channels: CFMutableDictionary) -> CFMutableDictionary? {
+        guard let getName,
+              let items = (channels as NSDictionary)["IOReportChannels"] as? [NSDictionary] else { return nil }
+        let selected = NSMutableArray()
+        for item in items {
+            guard let raw = getName(item as CFDictionary) else { return nil }
+            let name = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+            if Result.field(for: name) != nil { selected.add(item) }
+        }
+        guard selected.count > 0, selected.count < items.count,
+              let request = (channels as NSDictionary).mutableCopy() as? NSMutableDictionary else { return nil }
+        request["IOReportChannels"] = selected
+        return request as CFMutableDictionary
     }
 
     func read() -> Result? {
@@ -72,18 +101,12 @@ final class PowerReader {
             let cf = item as CFDictionary
             guard let nameRaw = getName(cf) else { continue }
             let name = Unmanaged<CFString>.fromOpaque(nameRaw).takeUnretainedValue() as String
+            guard let field = Result.field(for: name) else { continue }
             var unit = "mJ"
             if let unitRaw = getUnit(cf) {
                 unit = Unmanaged<CFString>.fromOpaque(unitRaw).takeUnretainedValue() as String
             }
-            let watts = Double(getInteger(cf, 0)) / Self.divisor(unit) / dt
-            if name == "CPU Energy" {
-                result.cpu += watts
-            } else if name == "GPU Energy" {
-                result.gpu += watts
-            } else if name.hasPrefix("ANE") {
-                result.ane += watts
-            }
+            result[keyPath: field] += Double(getInteger(cf, 0)) / Self.divisor(unit) / dt
         }
         return result
     }

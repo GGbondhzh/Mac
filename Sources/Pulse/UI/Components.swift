@@ -41,7 +41,7 @@ struct Sparkline: View {
 
     var body: some View {
         Canvas { ctx, size in
-            let peak = maxValue ?? max(series.flatMap { $0 }.max() ?? 0, 1e-9)
+            let peak = maxValue ?? series.reduce(1e-9) { max($0, $1.max() ?? 0) }
             guard peak > 0 else { return }
             let step = size.width / CGFloat(max(capacity - 1, 1))
             for (idx, values) in series.enumerated() where values.count > 1 {
@@ -81,7 +81,6 @@ struct UsageBar: View {
             }
         }
         .frame(height: 6)
-        .animation(.smooth(duration: 0.4), value: value)
     }
 }
 
@@ -101,7 +100,6 @@ struct CoreBars: View {
                 .frame(height: 22)
             }
         }
-        .animation(.smooth(duration: 0.4), value: cores)
     }
 
     static func color(_ v: Double) -> Color {
