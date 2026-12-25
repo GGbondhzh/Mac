@@ -7,12 +7,27 @@ struct MouseOptions: Codable, Equatable {
         case slow = 32, normal = 48, fast = 72
     }
 
+    enum GestureButtons: String, Codable {
+        case off, button4, button5, both
+
+        func includes(_ button: Int64) -> Bool {
+            switch self {
+            case .off: false
+            case .button4: button == 3
+            case .button5: button == 4
+            case .both: button == 3 || button == 4
+            }
+        }
+    }
+
     var enabled = false
     var smooth = true
     var speed: Speed = .normal
     var reverse = false
     var sideButtons = true
     var swapButtons = false
+    var gestureButtons: GestureButtons = .both
+    var reverseSpaces = false
 
     var eventMask: CGEventMask {
         guard enabled else { return 0 }
@@ -27,11 +42,26 @@ struct MouseOptions: Codable, Equatable {
     }
 }
 
+extension MouseOptions {
+    // 0.2.0 的存档没有手势字段，升级时保留用户的滚轮设置和侧键开关。
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(enabled: try values.decode(Bool.self, forKey: .enabled),
+                  smooth: try values.decode(Bool.self, forKey: .smooth),
+                  speed: try values.decode(Speed.self, forKey: .speed),
+                  reverse: try values.decode(Bool.self, forKey: .reverse),
+                  sideButtons: try values.decode(Bool.self, forKey: .sideButtons),
+                  swapButtons: try values.decode(Bool.self, forKey: .swapButtons),
+                  gestureButtons: try values.decodeIfPresent(GestureButtons.self, forKey: .gestureButtons) ?? .both,
+                  reverseSpaces: try values.decodeIfPresent(Bool.self, forKey: .reverseSpaces) ?? false)
+    }
+}
+
 /// 只转换事件，不直接发送到系统。返回 true 时由调用方拦下原始事件。
 struct MouseEventFilter {
     private static let marker: Int64 = 0x50554C53454D // PULSEM
     private static let modifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
-    private var heldButtons = Set<Int64>()
+    private var heldButtons: [Int64: SideButtonPress] = [:]
     private var animation = ScrollAnimation()
     private var location = CGPoint.zero
     private var flags: CGEventFlags = []
@@ -48,28 +78,59 @@ struct MouseEventFilter {
         case .scrollWheel:
             return scroll(event, options: options, at: time, emit: emit)
         case .otherMouseDown, .otherMouseDragged, .otherMouseUp:
-            let button = event.getIntegerValueField(.mouseEventButtonNumber)
-            if event.type == .otherMouseUp { return heldButtons.remove(button) != nil }
-            if heldButtons.contains(button) { return true }
-            guard event.type == .otherMouseDown else { return false }
+            return sideButton(event, options: options, emit: emit)
+        default:
+            return false
+        }
+    }
+
+    private mutating func sideButton(_ event: CGEvent, options: MouseOptions, emit: (CGEvent) -> Void) -> Bool {
+        let button = event.getIntegerValueField(.mouseEventButtonNumber)
+        if event.type == .otherMouseDown {
+            if heldButtons[button] != nil { return true }
             guard options.sideButtons, button == 3 || button == 4,
                   event.getIntegerValueField(.mouseEventSubtype) == 0,
                   event.flags.isDisjoint(with: Self.modifiers) else { return false }
 
             let back = (button == 3) != options.swapButtons
-            let key = CGKeyCode(back ? kVK_ANSI_LeftBracket : kVK_ANSI_RightBracket)
-            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return false }
+            let click = CGKeyCode(back ? kVK_ANSI_LeftBracket : kVK_ANSI_RightBracket)
+            if options.gestureButtons.includes(button) {
+                heldButtons[button] = .tracking(SideDrag(start: event.location, click: click,
+                                                        reverseSpaces: options.reverseSpaces))
+            } else {
+                guard shortcut(click, flags: .maskCommand, emit: emit) else { return false }
+                heldButtons[button] = .consumed
+            }
             animation.reset()
-            heldButtons.insert(button)
-            down.flags = .maskCommand
-            up.flags = .maskCommand
-            emit(down)
-            emit(up)
             return true
-        default:
-            return false
         }
+
+        // 拖动一旦触发，就只拦截同一次按压的剩余事件，松手时不再翻页。
+        guard let press = heldButtons[button] else { return false }
+        let released = event.type == .otherMouseUp
+        if released { heldButtons[button] = nil }
+        guard case .tracking(var drag) = press else { return true }
+        if let arrow = drag.update(event) {
+            if !released { heldButtons[button] = .consumed }
+            animation.reset()
+            shortcut(arrow, flags: [.maskControl, .maskNumericPad, .maskSecondaryFn], emit: emit)
+        } else if released {
+            shortcut(drag.click, flags: .maskCommand, emit: emit)
+        } else {
+            heldButtons[button] = .tracking(drag)
+        }
+        return true
+    }
+
+    @discardableResult
+    private func shortcut(_ key: CGKeyCode, flags: CGEventFlags, emit: (CGEvent) -> Void) -> Bool {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return false }
+        down.flags = flags
+        up.flags = flags
+        emit(down)
+        emit(up)
+        return true
     }
 
     private mutating func scroll(_ event: CGEvent, options: MouseOptions, at time: TimeInterval,

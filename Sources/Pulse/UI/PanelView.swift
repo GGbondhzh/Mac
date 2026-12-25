@@ -264,7 +264,7 @@ private struct SettingsTab: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("设置滚轮和侧键")
+                .accessibilityHint("设置滚轮、侧键和拖动手势")
                 Divider().opacity(0.4)
                 Toggle(isOn: $settings.launchAtLogin) {
                     Text("登录时启动").frame(maxWidth: .infinity, alignment: .leading)

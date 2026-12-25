@@ -142,8 +142,13 @@ final class MouseController {
             return false
         }
 
-        let consumed = filter.handle(event, options: options, at: ProcessInfo.processInfo.systemUptime) {
-            $0.tapPostEvent(proxy)
+        let consumed = filter.handle(event, options: options, at: ProcessInfo.processInfo.systemUptime) { output in
+            // 让系统在分发给前台应用前处理调度中心和空间快捷键。tap 不监听键盘。
+            if (output.type == .keyDown || output.type == .keyUp), output.flags.contains(.maskControl) {
+                output.post(tap: .cghidEventTap)
+            } else {
+                output.tapPostEvent(proxy)
+            }
         }
         if filter.isScrolling, timer == nil {
             let screen = NSScreen.screens.first { $0.frame.contains(event.unflippedLocation) }

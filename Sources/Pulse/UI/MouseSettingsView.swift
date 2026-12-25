@@ -51,18 +51,71 @@ struct MouseSettingsView: View {
             }
 
             GlassCard(title: "侧键", symbol: "arrow.left.arrow.right", tint: .indigo) {
-                option("后退和前进", isOn: $mouse.options.sideButtons)
-                option("互换两个侧键", isOn: $mouse.options.swapButtons)
+                option("启用侧键", isOn: $mouse.options.sideButtons)
+                option("互换单击功能", isOn: $mouse.options.swapButtons)
                     .disabled(!mouse.options.sideButtons)
                 Text(mouse.options.swapButtons
                      ? "侧键 4 前进（⌘]） · 侧键 5 后退（⌘[）"
                      : "侧键 4 后退（⌘[） · 侧键 5 前进（⌘]）")
                     .font(.caption).foregroundStyle(.secondary)
                     .help("向当前应用发送快捷键，实际操作取决于应用的快捷键设置。")
+
+                if mouse.options.sideButtons {
+                    Divider().opacity(0.4)
+                    gestureSettings
+                }
             }
         }
         .toggleStyle(.switch)
         .controlSize(.small)
+    }
+
+    @ViewBuilder
+    private var gestureSettings: some View {
+        HStack {
+            Text("按住拖动").accessibilityHidden(true)
+            Spacer()
+            Picker("按住拖动的侧键", selection: $mouse.options.gestureButtons) {
+                Text("关闭").tag(MouseOptions.GestureButtons.off)
+                Text("侧键 4").tag(MouseOptions.GestureButtons.button4)
+                Text("侧键 5").tag(MouseOptions.GestureButtons.button5)
+                Text("两个").tag(MouseOptions.GestureButtons.both)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        }
+        if mouse.options.gestureButtons != .off {
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                GridRow {
+                    direction("上滑", "arrow.up", "调度中心")
+                    direction("下滑", "arrow.down", "当前应用窗口")
+                }
+                GridRow {
+                    direction("左滑", "arrow.left", mouse.options.reverseSpaces ? "左侧桌面" : "右侧桌面")
+                    direction("右滑", "arrow.right", mouse.options.reverseSpaces ? "右侧桌面" : "左侧桌面")
+                }
+            }
+            .padding(.vertical, 3)
+            option("反转左右手势", isOn: $mouse.options.reverseSpaces)
+            Text("按住侧键移动鼠标，每次触发一次。需启用系统的 ⌃ + 方向键快捷键。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func direction(_ name: String, _ symbol: String, _ action: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .foregroundStyle(.indigo)
+                .fontWeight(.semibold)
+                .frame(width: 16)
+            Text(action)
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name)，\(action)")
     }
 
     private func option(_ title: String, isOn: Binding<Bool>) -> some View {
